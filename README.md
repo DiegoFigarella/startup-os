@@ -80,6 +80,13 @@ and confirms the remaining item retains its source URL. Stop it with:
 docker compose --env-file .company-brain.env -f compose.company-brain.yaml down
 ```
 
+## AWS hosting
+
+The local Compose stack is a development proof, not a lift-and-shift production
+deployment. See [the AWS hosting plan](docs/aws-hosting.md) before provisioning
+AWS resources; it describes the target architecture, access model, secrets, and
+the two code changes required before production.
+
 ## Roadmap (from the Startup OS one-pager)
 
 - **Phase 1 (now):** ingest, `/catchup`. Next: the Sunday digest posted to `#digest`, which reuses `brain.catchup` on a weekly `tasks.loop`.
