@@ -23,6 +23,7 @@ import sources
 log = logging.getLogger("startup-os")
 GUILD = discord.Object(int(os.environ["DISCORD_GUILD_ID"]))
 CHANNELS = {int(c) for c in os.getenv("DISCORD_CHANNEL_IDS", "").split(",") if c.strip()}
+CATEGORIES = {int(c) for c in os.getenv("DISCORD_CATEGORY_IDS", "").split(",") if c.strip()}
 
 intents = discord.Intents.default()
 intents.message_content = True
@@ -32,7 +33,8 @@ tree = app_commands.CommandTree(client)
 
 def watched(channel):
     ch = getattr(channel, "parent", None) or channel  # threads inherit their parent's allowlisting
-    return not CHANNELS or ch.id in CHANNELS
+    category = getattr(ch, "category", None)
+    return not (CHANNELS or CATEGORIES) or ch.id in CHANNELS or getattr(category, "id", None) in CATEGORIES
 
 
 def save(msg):
