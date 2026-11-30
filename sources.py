@@ -127,9 +127,15 @@ def zoom():
         parts += [f"{x.get('label', '')}: {x.get('summary', '')}" for x in d.get("summary_details", [])]
         if d.get("next_steps"):
             parts.append("Next steps:\n" + "\n".join(f"- {n}" for n in d["next_steps"]))
+        occurred_at = d.get("meeting_start_time") or s.get("meeting_start_time")
+        author = d.get("meeting_host_email")
+        place = d.get("meeting_topic") or s.get("meeting_topic")
+        text = "\n".join(p for p in parts if p)
+        url = d.get("summary_doc_url")
         db.add("zoom", uuid, d.get("meeting_start_time") or s.get("meeting_start_time"),
-               d.get("meeting_host_email"), d.get("meeting_topic") or s.get("meeting_topic"),
-               "\n".join(p for p in parts if p), d.get("summary_doc_url"))
+               author, place, text, url)
+        company_brain_client.ingest("zoom", uuid, occurred_at, author, place, text, url,
+                                    revision=occurred_at)
 
 
 def invoices():
