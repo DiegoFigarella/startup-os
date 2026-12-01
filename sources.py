@@ -31,6 +31,10 @@ def _cursor(source):
 
 
 def _drive_cursor():
+    folder = os.getenv("GOOGLE_DRIVE_FOLDER_ID")
+    if folder and not db.state(f"drive-tree:{folder}")[0]:
+        days = int(os.getenv("GOOGLE_DRIVE_BACKFILL_DAYS", "36500"))
+        return max(datetime.now(timezone.utc) - timedelta(days=days), datetime(1970, 1, 1, tzinfo=timezone.utc))
     latest = db.latest("drive")
     if latest:
         return datetime.fromisoformat(latest)
@@ -69,6 +73,41 @@ def _drive_credentials():
     return None
 
 
+def _drive_files(svc, folder, after):
+    """Yield changed files, walking every descendant when a root folder is configured."""
+    fields = "nextPageToken,files(id,name,mimeType,modifiedTime,webViewLink,lastModifyingUser/displayName,parents)"
+    if not folder:
+        roots = [None]
+    else:
+        roots, seen = [folder], set()
+
+    while roots:
+        parent = roots.pop()
+        page_token = None
+        query = "trashed = false"
+        if parent:
+            if parent in seen:
+                continue
+            seen.add(parent)
+            query += f" and '{parent}' in parents"
+        else:
+            query += f" and modifiedTime > '{after}'"
+        while True:
+            page = svc.files().list(
+                q=query, pageToken=page_token,
+                corpora="allDrives", includeItemsFromAllDrives=True, supportsAllDrives=True,
+                orderBy="modifiedTime", pageSize=200, fields=fields,
+            ).execute()
+            for file in page.get("files", []):
+                if parent and file["mimeType"] == "application/vnd.google-apps.folder":
+                    roots.append(file["id"])
+                if not parent or file["modifiedTime"] > after:
+                    yield file
+            page_token = page.get("nextPageToken")
+            if not page_token:
+                break
+
+
 def drive():
     creds = _drive_credentials()
     if not creds:
@@ -78,32 +117,20 @@ def drive():
     svc = build("drive", "v3", credentials=creds, cache_discovery=False)
     after = _drive_cursor().strftime("%Y-%m-%dT%H:%M:%S")  # Drive reads naive RFC 3339 as UTC
     folder = os.getenv("GOOGLE_DRIVE_FOLDER_ID")
-    query = f"modifiedTime > '{after}' and trashed = false"
+    for f in _drive_files(svc, folder, after):
+        text = f"Edited file: {f['name']}"
+        if f["mimeType"] == "application/vnd.google-apps.document":
+            body = svc.files().export(fileId=f["id"], mimeType="text/plain").execute().decode("utf-8", "ignore")
+            text += "\n" + body[:MAX_BODY]
+        db.add("drive", f"{f['id']}@{f['modifiedTime']}", f["modifiedTime"],
+               f.get("lastModifyingUser", {}).get("displayName"), f["name"], text, f.get("webViewLink"))
+        company_brain_client.ingest(
+            "drive", f["id"], f["modifiedTime"],
+            f.get("lastModifyingUser", {}).get("displayName"), f["name"], text,
+            f.get("webViewLink"), revision=f["modifiedTime"],
+        )
     if folder:
-        query += f" and '{folder}' in parents"
-    page_token = None
-    while True:
-        page = svc.files().list(
-            q=query, pageToken=page_token,
-            corpora="allDrives", includeItemsFromAllDrives=True, supportsAllDrives=True,
-            orderBy="modifiedTime", pageSize=200,
-            fields="nextPageToken,files(id,name,mimeType,modifiedTime,webViewLink,lastModifyingUser/displayName)",
-        ).execute()
-        for f in page.get("files", []):
-            text = f"Edited file: {f['name']}"
-            if f["mimeType"] == "application/vnd.google-apps.document":
-                body = svc.files().export(fileId=f["id"], mimeType="text/plain").execute().decode("utf-8", "ignore")
-                text += "\n" + body[:MAX_BODY]
-            db.add("drive", f"{f['id']}@{f['modifiedTime']}", f["modifiedTime"],
-                   f.get("lastModifyingUser", {}).get("displayName"), f["name"], text, f.get("webViewLink"))
-            company_brain_client.ingest(
-                "drive", f["id"], f["modifiedTime"],
-                f.get("lastModifyingUser", {}).get("displayName"), f["name"], text,
-                f.get("webViewLink"), revision=f["modifiedTime"],
-            )
-        page_token = page.get("nextPageToken")
-        if not page_token:
-            break
+        db.set_state(f"drive-tree:{folder}", db.iso(datetime.now(timezone.utc)))
 
 
 def zoom():

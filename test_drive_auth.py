@@ -1,6 +1,7 @@
 import json
 from types import SimpleNamespace
 
+import db
 import sources
 
 
@@ -31,3 +32,14 @@ def test_drive_backfill_defaults_to_historical(monkeypatch) -> None:
     monkeypatch.delenv("GOOGLE_DRIVE_BACKFILL_DAYS", raising=False)
 
     assert sources._drive_cursor() == sources.datetime(1970, 1, 1, tzinfo=sources.timezone.utc)
+
+
+def test_drive_tree_backfills_once_for_an_existing_folder(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "brain.db"))
+    monkeypatch.setenv("GOOGLE_DRIVE_FOLDER_ID", "folder-1")
+    db.add("drive", "existing", "2026-11-20T00:00:00Z", "", "", "")
+
+    assert sources._drive_cursor() == sources.datetime(1970, 1, 1, tzinfo=sources.timezone.utc)
+
+    db.set_state("drive-tree:folder-1", "done")
+    assert sources._drive_cursor() == sources.datetime(2026, 11, 20, tzinfo=sources.timezone.utc)

@@ -6,13 +6,15 @@ from datetime import datetime, timezone
 
 SCHEMA = """create table if not exists items(
     source text, ext_id text, ts text, author text, place text, text text, url text,
-    primary key (source, ext_id))"""
+    primary key (source, ext_id));
+create table if not exists state(
+    key text primary key, value text not null)"""
 
 
 def _conn():
     # ponytail: new connection per call keeps it thread-safe for asyncio.to_thread ingesters
     c = sqlite3.connect(os.getenv("DB_PATH", "brain.db"))
-    c.execute(SCHEMA)
+    c.executescript(SCHEMA)
     return c
 
 
@@ -41,3 +43,13 @@ def latest(source):
     """Newest timestamp stored for a source, used as the ingest cursor."""
     with closing(_conn()) as c:
         return c.execute("select max(ts) from items where source = ?", (source,)).fetchone()[0]
+
+
+def state(key):
+    with closing(_conn()) as c:
+        return c.execute("select value from state where key = ?", (key,)).fetchone() or (None,)
+
+
+def set_state(key, value):
+    with closing(_conn()) as c, c:
+        c.execute("insert or replace into state values (?, ?)", (key, value))
