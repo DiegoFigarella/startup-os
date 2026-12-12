@@ -44,6 +44,10 @@ cp .env.example .env                              # fill it in
 5. **Invoices:** connect to any inbox over IMAP. For Gmail, use `imap.gmail.com` and an app password. `EMAIL_SEARCH` is an IMAP search filter.
 
 On first start, the bot backfills `BACKFILL_DAYS` (default 14) of history from every source.
+When moving an existing Discord server to a new bot database, set
+`DISCORD_HISTORICAL_BACKFILL_DAYS=31` in `/etc/startup-os/bot.env` once. The bot
+imports that window on its next start, records completion, and then resumes its
+normal incremental sync. This makes `/catchup` able to cover the past month.
 
 ## Company Brain local MVP
 

@@ -50,13 +50,25 @@ def save(msg):
 async def backfill(guild):
     """Catch up on messages posted while the bot was offline."""
     last = db.latest("discord")
-    after = datetime.fromisoformat(last) if last else datetime.now(timezone.utc) - sources.BACKFILL
+    # A new server starts with an empty database.  A one-time historical pass is
+    # useful after moving it to EC2, without making every future restart re-read
+    # a month (or more) of Discord history.
+    historical_days = int(os.getenv("DISCORD_HISTORICAL_BACKFILL_DAYS", "0"))
+    historical_key = f"discord-historical-backfill:{historical_days}"
+    run_historical_backfill = historical_days > 0 and not db.state(historical_key)[0]
+    if run_historical_backfill:
+        after = datetime.now(timezone.utc) - timedelta(days=historical_days)
+        log.info("running one-time %s-day Discord historical backfill", historical_days)
+    else:
+        after = datetime.fromisoformat(last) if last else datetime.now(timezone.utc) - sources.BACKFILL
     # ponytail: top-level channels only; live on_message still captures threads
     for ch in guild.text_channels:
         if watched(ch) and ch.permissions_for(guild.me).read_message_history:
             async for msg in ch.history(after=after, limit=None):
                 if not msg.author.bot:
                     save(msg)
+    if run_historical_backfill:
+        db.set_state(historical_key, db.iso(datetime.now(timezone.utc)))
 
 
 @tasks.loop(minutes=int(os.getenv("POLL_MINUTES", "15")))
