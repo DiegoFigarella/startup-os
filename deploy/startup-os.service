@@ -1,0 +1,24 @@
+[Unit]
+Description=Startup OS Discord bot
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=startup-os
+Group=startup-os
+WorkingDirectory=/opt/startup-os
+EnvironmentFile=/etc/startup-os/bot.env
+Environment=PYTHONUNBUFFERED=1
+StateDirectory=startup-os
+ExecStart=/opt/startup-os/.venv/bin/python /opt/startup-os/bot.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+ReadWritePaths=/var/lib/startup-os
+
+[Install]
+WantedBy=multi-user.target

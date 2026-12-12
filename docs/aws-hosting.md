@@ -1,104 +1,95 @@
-# AWS hosting plan
+# AWS hosting
 
-This is the recommended first production shape for Startup OS. It keeps the
-Discord connection alive, retains ingested data, and does not publicly expose
-the database or source credentials.
+## Phase 1: one always-on bot
 
-```mermaid
-flowchart LR
-  D[Discord / Drive / Zoom / OpenAI] <--> B[ECS Fargate: bot]
-  B -->|private HTTP| A[ECS Fargate: Company Brain API]
-  A --> R[(RDS PostgreSQL)]
-  B --> S[AWS Secrets Manager]
-  A --> S
-  Q[QM adapter, later] -->|authenticated HTTPS or private network| A
+Use one small Ubuntu EC2 instance in `us-east-2`. This is the shortest safe path
+to keeping the Discord gateway connection alive without a laptop. It preserves
+the existing SQLite cursor database and Google OAuth refresh token on its EBS
+disk, so it is compatible with the bot as it exists today.
+
+```
+GitHub main ──► GitHub Actions ──► AWS Systems Manager ──► EC2 bot
+                                                    │
+Discord / Drive / Zoom / OpenAI ◄──────────────────┘
+                  SQLite + OAuth token on encrypted EBS
 ```
 
-## AWS services
+Do **not** launch a public web server. The bot only needs outbound internet
+access. Admin access and deployment both use AWS Systems Manager (SSM), so the
+security group has no inbound rules and no SSH key pair is required.
 
-| Service | Purpose | Exposure |
-|---|---|---|
-| ECR | Stores the bot and API images | Private |
-| ECS on Fargate | Runs one long-lived Discord bot task and the API service | Private subnets |
-| RDS for PostgreSQL | Stores Company Brain data and source cursors | Private subnets; no public access |
-| Secrets Manager | Holds source credentials and the Company Brain API key | IAM-role access only |
-| CloudWatch Logs | Retains bot/API logs and supports alarms | AWS account only |
-| Application Load Balancer | Optional HTTPS entry point for an external QM integration | Add only when QM needs it |
+### What to create in AWS
 
-The bot needs one continuously running task: Discord uses a persistent gateway
-connection and the Drive/Zoom polls run in that process. The API can be a
-separate ECS service. Keep bot-to-API traffic private using ECS Service Connect
-or service discovery; an internet-facing load balancer is not needed until an
-external QM client is ready.
+1. In **Ohio (`us-east-2`)**, launch an **Ubuntu 24.04 `t3.micro`** instance
+   with a 20 GiB encrypted gp3 root volume. Leave it in the default VPC if this
+   is the first deployment; attach an IAM role with
+   `AmazonSSMManagedInstanceCore`.
+2. Use a security group with **no inbound rules**. Keep the default outbound
+   HTTPS access.
+3. Do not set source credentials in EC2 user data, tags, GitHub Actions, or
+   the repository. Put them only in `/etc/startup-os/bot.env` and
+   `/var/lib/startup-os/` on the instance.
+4. For a private repository, add a read-only GitHub deploy key to the repo and
+   place its private half in `/opt/startup-os/.ssh/` before cloning. A public
+   repository can use its HTTPS URL directly.
 
-## Do not create a new long-lived IAM user
+The root disk survives reboots. Before ever terminating the instance, make an
+EBS snapshot if you want to retain the bot's SQLite history and Drive refresh
+token.
 
-For a human administrator, enable MFA on the AWS root user, keep root for
-account-recovery-only tasks, and create an administrator identity in **AWS IAM
-Identity Center** for normal console and CLI work. Use a deployment role with
-temporary credentials for infrastructure changes. AWS recommends roles and
-temporary credentials over IAM users with long-lived access keys.
+### Bootstrap
 
-The running workloads need distinct roles:
+After the instance reports **Managed** in Systems Manager, open a Session
+Manager shell and run the bootstrap script. Replace the URL with the SSH URL
+when using a private-repo deploy key:
 
-- **ECS task execution role:** pull from ECR, publish logs, and retrieve the
-  task's secret values.
-- **Bot task role:** read only the bot's required secrets.
-- **API task role:** read only the Company Brain database and API-key secrets.
+```bash
+sudo bash /tmp/ec2-bootstrap.sh https://github.com/DiegoFigarella/startup-os.git
+```
 
-Start broad only during initial setup, then use IAM Access Analyzer and logs to
-reduce each role to least privilege. Do not put AWS, Zoom, Google, Discord, or
-OpenAI keys in Git, image layers, task definitions, or plaintext ECS variables.
+The script lives in this repo at `scripts/ec2-bootstrap.sh`; transfer it with
+SSM before the first clone. It creates the unprivileged `startup-os` user,
+installs Python, creates the systemd service, and enables it. It deliberately
+does **not** start the bot until its secrets are present.
 
-## Secrets to create
+Create the production environment file from
+[`deploy/bot.env.example`](../deploy/bot.env.example), then restrict it:
 
-Use one secret per environment (`startup-os/prod/...`), and grant each task only
-the secret ARNs it needs.
+```bash
+sudo install --mode=600 --owner=root --group=startup-os /tmp/bot.env /etc/startup-os/bot.env
+sudo install --mode=600 --owner=startup-os --group=startup-os /tmp/google-client.json /var/lib/startup-os/google-client.json
+sudo install --mode=600 --owner=startup-os --group=startup-os /tmp/drive-token.json /var/lib/startup-os/drive-token.json
+sudo systemctl start startup-os
+sudo journalctl -u startup-os -f
+```
 
-- Bot: Discord token, OpenAI key, Zoom account/client/secret, Company Brain API
-  key, email credentials, and Google Drive credentials.
-- API: PostgreSQL connection data and Company Brain API key.
+The copied Drive token already has a refresh token, so the EC2 instance will
+refresh access without a browser. The runtime database is
+`/var/lib/startup-os/brain.db`.
 
-For Google Drive, prefer a service account whose access is limited to the pilot
-folder, or add durable OAuth-token storage before using desktop OAuth in ECS.
-The current desktop-OAuth flow writes its refreshed token to a local file;
-Fargate task storage is ephemeral, so that file cannot be the production source
-of truth.
+### Deploy from GitHub
 
-## Required implementation work before production
+The workflow at [`.github/workflows/deploy-ec2.yml`](../.github/workflows/deploy-ec2.yml)
+pulls `main` and restarts the service through SSM after every push. It needs an
+AWS OIDC role trusted by this GitHub repository, with permission to send and
+inspect an SSM Run Command for this one instance.
 
-1. **Containerize `bot.py`.** The repository only has a Dockerfile for the
-   Company Brain API today. Build and publish a separate bot image, then run it
-   as an ECS service with desired count 1.
-2. **Move SQLite cursor/state to PostgreSQL.** `brain.db` is ephemeral in
-   Fargate. The migration already creates `company_brain.source_cursors`, but
-   the bot does not use it yet. Store source cursors there before deployment so
-   a task restart does not re-backfill every source. Company Brain's idempotency
-   keys protect stored API items, but they do not replace reliable poll cursors.
-3. **Add infrastructure as code.** Use Terraform, CDK, or CloudFormation to
-   create the VPC, private subnets, RDS, ECR, ECS services, IAM roles, secrets,
-   logging, and alarms. Do not reproduce this by hand for each environment.
-4. **Define the QM boundary.** The API already exposes authenticated
-   `GET /v1/items?scope=...`, but a QM client/tool is not implemented. Keep the
-   endpoint private until that adapter and its scope-to-user authorization are
-   reviewed.
+Set these **GitHub Actions variables** (not secrets) in the repository:
 
-## Provisioning order
+| Variable | Value |
+|---|---|
+| `AWS_REGION` | `us-east-2` |
+| `AWS_EC2_INSTANCE_ID` | the bot instance ID |
+| `AWS_DEPLOY_ROLE_ARN` | ARN of the GitHub OIDC deployment role |
 
-1. Select an AWS account and region; enable billing alerts.
-2. Secure root access with MFA and create the human IAM Identity Center admin.
-3. Create networking, Secrets Manager entries, ECR repositories, and least-
-   privilege ECS roles.
-4. Provision private RDS PostgreSQL, then deploy the Company Brain API and
-   validate `/health` from inside the VPC.
-5. Deploy the bot with `COMPANY_BRAIN_URL` pointing at the private API and run
-   a synthetic source ingest.
-6. Confirm a restart preserves source cursors, verify no secret appears in logs,
-   and configure CloudWatch alarms for task failures and API errors.
+The instance role needs only `AmazonSSMManagedInstanceCore`. The GitHub OIDC
+role needs `ssm:SendCommand`, `ssm:GetCommandInvocation`, and the corresponding
+SSM document/instance resources. Keep its trust policy limited to this
+repository's `main` branch.
 
-## References
+## Later: Company Brain
 
-- [AWS IAM security best practices](https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html)
-- [AWS root-user best practices](https://docs.aws.amazon.com/IAM/latest/UserGuide/root-user-best-practices.html)
-- [ECS services and private service connectivity](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ecs_services.html)
-- [Passing Secrets Manager values to ECS tasks](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_definition_parameters.html)
+Do not provision RDS, ECS, an ALB, or a public Company Brain API for Phase 1.
+They add cost and operational work without making Discord, Drive, Zoom, or
+`/catchup` more reliable today. Move to private ECS/RDS only when QM needs the
+shared PostgreSQL API or when the single bot needs high availability.
