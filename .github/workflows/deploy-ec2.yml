@@ -18,13 +18,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Show OIDC identity claims for deployment diagnostics
-        env:
-          OIDC_REQUEST_TOKEN: ${{ env.ACTIONS_ID_TOKEN_REQUEST_TOKEN }}
-          OIDC_REQUEST_URL: ${{ env.ACTIONS_ID_TOKEN_REQUEST_URL }}
         run: |
           token=$(curl --fail-with-body --silent --show-error \
-            -H "Authorization: bearer $OIDC_REQUEST_TOKEN" \
-            "$OIDC_REQUEST_URL&audience=sts.amazonaws.com" | jq -r '.value')
+            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r '.value')
           TOKEN="$token" python - <<'PY'
           import base64
           import json
