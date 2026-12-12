@@ -14,9 +14,10 @@ concurrency:
 
 jobs:
   deploy:
+    if: ${{ vars.AWS_REGION != '' && vars.AWS_EC2_INSTANCE_ID != '' && vars.AWS_DEPLOY_ROLE_ARN != '' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
