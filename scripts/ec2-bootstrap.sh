@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run once as root on an Ubuntu 24.04 EC2 instance: ./ec2-bootstrap.sh <repo-url> [branch]
+# Run once as root on an Ubuntu EC2 instance: ./ec2-bootstrap.sh <repo-url> [branch]
 set -euo pipefail
 
 repo_url=${1:?Usage: ec2-bootstrap.sh <repo-url> [branch]}
@@ -20,7 +20,13 @@ install --directory --owner="$service_user" --group="$service_user" /var/lib/sta
 install --directory --owner=root --group="$service_user" --mode=750 /etc/startup-os
 
 if [ ! -d "$app_dir/.git" ]; then
-  runuser --user="$service_user" -- git clone --branch "$branch" --single-branch "$repo_url" "$app_dir"
+  # The service account's home directory can contain default shell dotfiles.
+  # Initializing in place works whether the application directory is new or
+  # already contains those harmless account files.
+  runuser --user="$service_user" -- git -C "$app_dir" init --quiet
+  runuser --user="$service_user" -- git -C "$app_dir" remote add origin "$repo_url"
+  runuser --user="$service_user" -- git -C "$app_dir" fetch --depth 1 origin "$branch"
+  runuser --user="$service_user" -- git -C "$app_dir" checkout --quiet --force -B "$branch" FETCH_HEAD
 fi
 
 runuser --user="$service_user" -- python3 -m venv "$app_dir/.venv"
